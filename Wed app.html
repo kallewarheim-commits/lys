@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="nb">
+<head>
+<meta charset="utf-8">
+<title>Lysstyring</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Lys">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<style>
+:root{--bg:#14161a;--fg:#e8eaed;--mut:#8b919b;--line:#2a2e35;--ok:#5bd68a;--hot:#ffb84d;--bad:#ff6b6b}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--fg);font:17px/1.4 -apple-system,system-ui,sans-serif}
+body{padding:calc(env(safe-area-inset-top,0px) + 16px) 16px calc(env(safe-area-inset-bottom,0px) + 24px);max-width:520px;margin:0 auto}
+h1{font-size:22px;margin:0 0 12px}
+#status{font-size:34px;font-weight:700;margin:18px 0 4px}
+#heard{color:var(--mut);min-height:48px;margin-bottom:12px}
+button{font:inherit;color:var(--fg);background:#22262d;border:1px solid var(--line);border-radius:10px;padding:14px;width:100%;margin:6px 0}
+button.main{background:var(--ok);color:#0b1a10;font-weight:700;font-size:20px;padding:20px}
+.row{display:flex;gap:8px}
+details{border-top:1px solid var(--line);margin-top:18px;padding-top:12px}
+summary{color:var(--mut)}
+label{display:block;margin:12px 0 4px;color:var(--mut);font-size:14px}
+input{font:inherit;width:100%;padding:12px;border-radius:10px;border:1px solid var(--line);background:#0f1114;color:var(--fg)}
+#log{font-size:13px;color:var(--mut);white-space:pre-wrap;margin-top:14px;max-height:180px;overflow:auto}
+</style>
+</head>
+<body>
+<h1>Lysstyring</h1>
+<button class="main" id="start">Start lytting</button>
+<div id="status">Av</div>
+<div id="heard"></div>
+<div class="row">
+  <button id="tOn">Test: lys på</button>
+  <button id="tOff">Test: lys av</button>
+</div>
+
+<details open>
+<summary>Innstillinger</summary>
+<label>Vekkeord (si dette først)</label>
+<input id="wake" value="homey" autocapitalize="none">
+<label>Homey webhook-adresse for lys PÅ</label>
+<input id="urlOn" placeholder="https://webhooks.athom.com/webhook/..." autocapitalize="none">
+<label>Homey webhook-adresse for lys AV</label>
+<input id="urlOff" placeholder="https://webhooks.athom.com/webhook/..." autocapitalize="none">
+<label>Gemini API-nøkkel (valgfri, hjelper når kommandoen er uklar)</label>
+<input id="gem" type="password" autocapitalize="none">
+<button id="save">Lagre</button>
+</details>
+<div id="log"></div>
+
+<script>
+const $ = id => document.getElementById(id);
+const KEYS = ['wake','urlOn','urlOff','gem'];
+const store = {
+  get(k){ try{ return localStorage.getItem('lys_'+k) }catch(e){ return null } },
+  set(k,v){ try{ localStorage.setItem('lys_'+k,v) }catch(e){} }
+};
+KEYS.forEach(k => { const v = store.get(k); if (v !== null) $(k).value = v; });
+$('save').onclick = () => { KEYS.forEach(k => store.set(k, $(k).value.trim())); log('Lagret'); };
+
+function log(t){ $('log').textContent = new Date().toLocaleTimeString('nb-NO') + '  ' + t + '\n' + $('log').textContent; }
+function setStatus(t, c){ $('status').textContent = t; $('status').style.color = c || 'var(--fg)'; }
+
+async function fire(action){
+  const url = $(action === 'on' ? 'urlOn' : 'urlOff').value.trim();
+  if (!url) { log('Mangler webhook-adresse for ' + action); setStatus('Mangler adresse', 'var(--bad)'); return; }
+  try {
+    await fetch(url, { mode: 'no-cors' });
+    setStatus(action === 'on' ? 'Lys PÅ' : 'Lys AV', 'var(--ok)');
+    log('Sendt: ' + action);
+  } catch (e) { setStatus('Feil', 'var(--bad)'); log('Feil: ' + e.message); }
+}
+$('tOn').onclick = () => fire('on');
+$('tOff').onclick = () => fire('off');
+
+// Rask lokal tolking først
+function parseLocal(t){
+  t = t.toLowerCase();
+  if (!/lys|lampe|lyset/.test(t)) return null;
+  if (/(skru|slå|sla|slukk|slokk|bryt).{0,6}\bav\b|slukk|slokk|\bav\b/.test(t)) return 'off';
+  if (/(skru|slå|sla|tenn).{0,6}\bpå\b|tenn|\bpå\b/.test(t)) return 'on';
+  return null;
+}
+// Gemini som reserve når det er uklart
+async function parseGemini(t){
+  const key = $('gem').value.trim();
+  if (!key) return null;
+  try {
+    const r = await fetch('https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent?key=' + encodeURIComponent(key), {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({ contents:[{parts:[{text:
+        'Brukeren styrer lyset på soverommet med stemmen. Tekst fra talegjenkjenning (kan være feil): "' + t + '". ' +
+        'Svar kun med ett ord: on, off eller none.' }]}],
+        generationConfig:{ maxOutputTokens: 5, temperature: 0 } })
+    });
+    const j = await r.json();
+    const a = (j.candidates?.[0]?.content?.parts?.[0]?.text || '').trim().toLowerCase();
+    return a.startsWith('on') ? 'on' : a.startsWith('off') ? 'off' : null;
+  } catch (e) { log('Gemini-feil: ' + e.message); return null; }
+}
+async function handle(cmd){
+  let a = parseLocal(cmd);
+  if (!a) { setStatus('Tenker…', 'var(--hot)'); a = await parseGemini(cmd); }
+  if (a) await fire(a); else { setStatus('Forsto ikke', 'var(--bad)'); log('Forsto ikke: ' + cmd); }
+}
+
+// Lytting
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+let rec = null, running = false, armedUntil = 0, handled = '';
+function norm(s){ return s.toLowerCase().replace(/[.,!?]/g,''); }
+
+function startRec(){
+  if (!SR) { setStatus('Støttes ikke', 'var(--bad)'); log('Talegjenkjenning finnes ikke i denne nettleseren'); return; }
+  rec = new SR();
+  rec.lang = 'nb-NO';
+  rec.continuous = true;
+  rec.interimResults = true;
+  rec.onresult = e => {
+    const res = e.results[e.results.length - 1];
+    const text = norm(res[0].transcript);
+    $('heard').textContent = text;
+    const wake = norm($('wake').value.trim());
+    const i = wake ? text.indexOf(wake) : -1;
+    if (Date.now() < armedUntil && !res.isFinal) return;
+    if (i >= 0 || Date.now() < armedUntil) {
+      const cmd = i >= 0 ? text.slice(i + wake.length).trim() : text;
+      if (cmd.length > 1 && (res.isFinal || parseLocal(cmd))) {
+        if (cmd === handled) return;
+        handled = cmd; armedUntil = 0;
+        handle(cmd);
+      } else if (i >= 0 && Date.now() >= armedUntil) {
+        armedUntil = Date.now() + 7000;
+        setStatus('Lytter…', 'var(--hot)');
+      }
+    }
+  };
+  rec.onend = () => { if (running) setTimeout(() => { try { startRec(); } catch(e){} }, 150); };
+  rec.onerror = e => { log('Feil: ' + e.error); if (e.error === 'not-allowed') { running = false; setStatus('Mikrofon nektet', 'var(--bad)'); } };
+  rec.start();
+}
+let lock = null;
+async function keepAwake(){ try { lock = await navigator.wakeLock.request('screen'); } catch(e){ log('Skjermlås ikke tilgjengelig'); } }
+document.addEventListener('visibilitychange', () => { if (running && document.visibilityState === 'visible') keepAwake(); });
+
+$('start').onclick = () => {
+  if (running) { running = false; rec && rec.stop(); lock && lock.release(); $('start').textContent = 'Start lytting'; setStatus('Av'); return; }
+  running = true; handled = '';
+  $('start').textContent = 'Stopp';
+  setStatus('Venter på vekkeord', 'var(--ok)');
+  keepAwake(); startRec();
+};
+</script>
+</body>
+</html>
