@@ -79,7 +79,7 @@ $('tOff').onclick = () => fire('off');
 function parseLocal(t){
   t = t.toLowerCase();
   if (/(skru|slå|sla|slukk|slokk|bryt)\s*av\b|slukk|slokk/.test(t)) return 'off';
-  if (/(skru|slå|sla)\s*på\b|tenn/.test(t)) return 'on';
+  if (/(skru|slå|sla|slo)\s*på|tenn|\bpå\s+lys/.test(t)) return 'on';
   return null;
 }
 // Gemini som reserve når det er uklart
