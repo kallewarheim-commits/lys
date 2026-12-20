@@ -19,14 +19,20 @@ h1{font-size:22px;margin:0 0 12px}
 button{font:inherit;color:var(--fg);background:#22262d;border:1px solid var(--line);border-radius:10px;padding:14px;width:100%;margin:6px 0}
 button.main{background:var(--ok);color:#0b1a10;font-weight:700;font-size:20px;padding:20px}
 .row{display:flex;gap:8px}
-details{border-top:1px solid var(--line);margin-top:18px;padding-top:12px}
-summary{color:var(--mut)}
+#set{border-top:1px solid var(--line);margin-top:18px;padding-top:6px}
 label{display:block;margin:12px 0 4px;color:var(--mut);font-size:14px}
 label.chk{display:flex;gap:10px;align-items:center;color:var(--fg);font-size:16px}
-input[type=text],input[type=password]{font:inherit;width:100%;padding:12px;border-radius:10px;border:1px solid var(--line);background:#0f1114;color:var(--fg)}
+input[type=text],input[type=password],select{font:inherit;width:100%;padding:12px;border-radius:10px;border:1px solid var(--line);background:#0f1114;color:var(--fg)}
 input[type=checkbox]{width:22px;height:22px}
 #log{font-size:13px;color:var(--mut);white-space:pre-wrap;margin-top:14px;max-height:220px;overflow:auto}
 #dim{display:none;position:fixed;inset:0;background:#000;z-index:9;color:#222;text-align:center;padding-top:45vh;font-size:14px}
+#pad{display:none;position:fixed;inset:0;background:var(--bg);z-index:10;flex-direction:column;align-items:center;justify-content:center;padding:24px}
+#padT{font-size:22px;margin-bottom:12px}
+#dots{font-size:30px;letter-spacing:12px;margin-bottom:28px;min-height:40px}
+#grid{display:grid;grid-template-columns:repeat(3,84px);gap:16px}
+#grid button{width:84px;height:84px;border-radius:50%;font-size:30px;padding:0;margin:0}
+#grid button.e{visibility:hidden}
+#padX{width:auto;margin-top:28px;background:none;border:0;color:var(--mut)}
 </style>
 </head>
 <body>
@@ -38,38 +44,40 @@ input[type=checkbox]{width:22px;height:22px}
   <button id="tOn">Test: lys på</button>
   <button id="tOff">Test: lys av</button>
 </div>
-<button id="dimBtn">Dimm skjermen (trykk for å vekke)</button>
+<button id="dimBtn">Dimm skjermen</button>
+<button id="setBtn">Innstillinger (krever kode)</button>
 
-<details open id="set">
-<summary>Innstillinger</summary>
+<div id="set" hidden>
 <label>Vekkeord (ett ord, flere stavemåter skilles med komma)</label>
 <input type="text" id="wake" value="niko, nico, nikko, nicko" autocapitalize="none" autocorrect="off">
 <label>Homey webhook-adresse for lys PÅ</label>
-<input type="text" id="urlOn" placeholder="https://webhook.homey.app/ID/lys-pa" autocapitalize="none" autocorrect="off">
+<input type="text" id="urlOn" autocapitalize="none" autocorrect="off">
 <label>Homey webhook-adresse for lys AV</label>
-<input type="text" id="urlOff" placeholder="https://webhook.homey.app/ID/lys-av" autocapitalize="none" autocorrect="off">
-<label>Gemini API-nøkkel (hjelper når kommandoen er uklar)</label>
+<input type="text" id="urlOff" autocapitalize="none" autocorrect="off">
+<label>Gemini API-nøkkel</label>
 <input type="password" id="gem" autocapitalize="none" autocorrect="off">
-<label class="chk"><input type="checkbox" id="beep"> Lydsignal (kan forstyrre lytting på iPhone)</label>
-<button id="save">Lagre</button>
-</details>
+<label class="chk"><input type="checkbox" id="clap"> To klapp eller to knips bytter lyset</label>
+<label>Klapp-følsomhet</label>
+<select id="sens"><option value="0.15">Lav</option><option value="0.08" selected>Middels</option><option value="0.04">Høy</option></select>
+<label class="chk"><input type="checkbox" id="beep"> Lydsignal</label>
+<button id="save">Lagre og lås</button>
+<button id="lockBtn">Lås uten å lagre</button>
+</div>
 <div id="log"></div>
 <div id="dim">Trykk for å vekke skjermen</div>
+<div id="pad"><div id="padT"></div><div id="dots"></div><div id="grid"></div><button id="padX">Avbryt</button></div>
 
 <script>
 const $ = id => document.getElementById(id);
-const KEYS = ['wake','urlOn','urlOff','gem'];
 const store = {
   get(k){ try{ return localStorage.getItem('lys_'+k) }catch(e){ return null } },
-  set(k,v){ try{ localStorage.setItem('lys_'+k,v) }catch(e){} }
+  set(k,v){ try{ localStorage.setItem('lys_'+k,v) }catch(e){} },
+  del(k){ try{ localStorage.removeItem('lys_'+k) }catch(e){} }
 };
-KEYS.forEach(k => { const v = store.get(k); if (v) $(k).value = v; });
+const PLAIN = ['wake','sens'];
+PLAIN.forEach(k => { const v = store.get(k); if (v) $(k).value = v; });
 $('beep').checked = store.get('beep') === '1';
-$('save').onclick = () => {
-  KEYS.forEach(k => store.set(k, $(k).value.trim()));
-  store.set('beep', $('beep').checked ? '1' : '0');
-  log('Lagret');
-};
+$('clap').checked = store.get('clap') === '1';
 
 function log(t){
   const l = (new Date().toLocaleTimeString('nb-NO') + '  ' + t + '\n' + $('log').textContent).split('\n');
@@ -77,7 +85,99 @@ function log(t){
 }
 function setStatus(t, c){ $('status').textContent = t; $('status').style.color = c || 'var(--fg)'; }
 
-let ac = null;
+// ---------- Kode og kryptering ----------
+const TE = new TextEncoder(), TD = new TextDecoder();
+const b64 = u => btoa(String.fromCharCode(...u));
+const unb64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+async function deriveKey(pin, salt){
+  const m = await crypto.subtle.importKey('raw', TE.encode(pin), 'PBKDF2', false, ['deriveKey']);
+  return crypto.subtle.deriveKey({name:'PBKDF2', salt, iterations:150000, hash:'SHA-256'}, m, {name:'AES-GCM', length:256}, false, ['encrypt','decrypt']);
+}
+async function seal(pin, obj){
+  const salt = crypto.getRandomValues(new Uint8Array(16)), iv = crypto.getRandomValues(new Uint8Array(12));
+  const k = await deriveKey(pin, salt);
+  const ct = new Uint8Array(await crypto.subtle.encrypt({name:'AES-GCM', iv}, k, TE.encode(JSON.stringify(obj))));
+  store.set('enc', JSON.stringify({s:b64(salt), i:b64(iv), d:b64(ct)}));
+}
+async function unseal(pin){
+  try {
+    const o = JSON.parse(store.get('enc'));
+    const k = await deriveKey(pin, unb64(o.s));
+    return JSON.parse(TD.decode(await crypto.subtle.decrypt({name:'AES-GCM', iv:unb64(o.i)}, k, unb64(o.d))));
+  } catch(e){ return null; }
+}
+
+// Tastatur som ligner kode-tastaturet på iPhone
+let padCb = null;
+['1','2','3','4','5','6','7','8','9','','0','⌫'].forEach(k => {
+  const b = document.createElement('button');
+  if (!k) b.className = 'e'; else { b.textContent = k; b.onclick = () => padCb && padCb(k === '⌫' ? 'b' : k); }
+  $('grid').appendChild(b);
+});
+$('padX').onclick = () => padCb && padCb('x');
+function askPin(title){
+  return new Promise(res => {
+    let v = '';
+    $('padT').textContent = title; $('pad').style.display = 'flex';
+    const draw = () => { $('dots').textContent = '●'.repeat(v.length) + '○'.repeat(4 - v.length); };
+    const done = x => { $('pad').style.display = 'none'; padCb = null; res(x); };
+    padCb = k => {
+      if (k === 'x') return done(null);
+      if (k === 'b') v = v.slice(0, -1); else if (v.length < 4) v += k;
+      draw();
+      if (v.length === 4) setTimeout(() => done(v), 120);
+    };
+    draw();
+  });
+}
+
+let S = null, sessionPin = null, lockedUntil = 0, fails = 0;
+async function createCode(){
+  const p1 = await askPin('Velg en kode'); if (!p1) return null;
+  const p2 = await askPin('Gjenta koden'); if (p2 !== p1) { log('Kodene var ulike'); return null; }
+  S = { urlOn: store.get('urlOn') || '', urlOff: store.get('urlOff') || '', gem: store.get('gem') || '' };
+  await seal(p1, S);
+  ['urlOn','urlOff','gem'].forEach(store.del);
+  log('Kode satt');
+  return p1;
+}
+async function verify(){
+  if (!store.get('enc')) return createCode();
+  if (Date.now() < lockedUntil) { log('Låst. Vent ' + Math.ceil((lockedUntil - Date.now()) / 1000) + ' sek.'); return null; }
+  const p = await askPin('Skriv kode'); if (!p) return null;
+  const o = await unseal(p);
+  if (!o) {
+    if (++fails >= 3) { lockedUntil = Date.now() + 30000; fails = 0; log('Feil kode tre ganger. Låst i 30 sek.'); } else log('Feil kode');
+    return null;
+  }
+  fails = 0; S = o; return p;
+}
+async function needS(){ return S ? true : !!(await verify()); }
+
+function lockSettings(){
+  $('set').hidden = true; sessionPin = null;
+  ['urlOn','urlOff','gem'].forEach(k => { $(k).value = ''; });
+}
+$('setBtn').onclick = async () => {
+  const p = await verify(); if (!p) return;
+  sessionPin = p;
+  $('urlOn').value = S.urlOn || ''; $('urlOff').value = S.urlOff || ''; $('gem').value = S.gem || '';
+  $('set').hidden = false;
+};
+$('save').onclick = async () => {
+  if (!sessionPin) return;
+  S = { urlOn: $('urlOn').value.trim(), urlOff: $('urlOff').value.trim(), gem: $('gem').value.trim() };
+  await seal(sessionPin, S);
+  PLAIN.forEach(k => store.set(k, $(k).value.trim()));
+  store.set('beep', $('beep').checked ? '1' : '0');
+  store.set('clap', $('clap').checked ? '1' : '0');
+  log('Lagret og låst');
+  lockSettings();
+};
+$('lockBtn').onclick = lockSettings;
+
+// ---------- Lyd og lys ----------
+let ac = null, lightOn = null;
 function beep(f, d){
   if (!$('beep').checked) return;
   try {
@@ -87,37 +187,35 @@ function beep(f, d){
     o.connect(g); g.connect(ac.destination); o.start(); o.stop(ac.currentTime + (d || 0.08));
   } catch(e){}
 }
-
 async function fire(action){
-  const url = $(action === 'on' ? 'urlOn' : 'urlOff').value.trim();
+  if (!(await needS())) { setStatus('Låst', 'var(--bad)'); return; }
+  const url = (action === 'on' ? S.urlOn : S.urlOff) || '';
   if (!url) { log('Mangler webhook-adresse for ' + action); setStatus('Mangler adresse', 'var(--bad)'); return; }
   try {
     await fetch(url, { mode: 'no-cors' });
-    setStatus(action === 'on' ? 'Lys PÅ' : 'Lys AV', 'var(--ok)');
-    beep(action === 'on' ? 880 : 520);
+    lightOn = action === 'on';
+    setStatus(lightOn ? 'Lys PÅ' : 'Lys AV', 'var(--ok)');
+    beep(lightOn ? 880 : 520);
     log('Sendt: ' + action);
   } catch (e) { setStatus('Feil', 'var(--bad)'); log('Feil ved sending: ' + e.message); }
 }
 $('tOn').onclick = () => fire('on');
 $('tOff').onclick = () => fire('off');
 
-// Rask lokal tolking først
 function parseLocal(t){
   t = t.toLowerCase();
   if (/(skru|slå|sla|slo|slukk|slokk|bryt)\s*av(?![a-zæøå])|slukk|slokk/.test(t)) return 'off';
   if (/(skru|slå|sla|slo)\s*på|tenn|\bten+\b|\bpå\s+lys/.test(t)) return 'on';
   return null;
 }
-// Gemini når det er uklart
 async function parseGemini(t){
-  const key = $('gem').value.trim();
+  const key = S && S.gem;
   if (!key) { log('Ingen Gemini-nøkkel lagret'); return null; }
   const prompt = 'Du styrer ett lys på et soverom med stemmen. Teksten kommer fra dårlig norsk talegjenkjenning og kan være forvrengt (for eksempel betyr "ten" ofte "tenn", og "skru po" betyr "skru på"). ' +
     'Tekst: "' + t + '". Svar med nøyaktig ett ord: on (lyset skal på), off (lyset skal av) eller none (uklart eller ikke om lys).';
   for (const m of ['gemini-flash-latest', 'gemini-2.5-flash']) {
     try {
-      const ctl = new AbortController();
-      const to = setTimeout(() => ctl.abort(), 5000);
+      const ctl = new AbortController(), to = setTimeout(() => ctl.abort(), 5000);
       const r = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + m + ':generateContent?key=' + encodeURIComponent(key), {
         method: 'POST', headers: {'Content-Type':'application/json'}, signal: ctl.signal,
         body: JSON.stringify({ contents:[{parts:[{text: prompt}]}], generationConfig:{ temperature: 0, maxOutputTokens: 300 } })
@@ -141,7 +239,8 @@ async function handle(cmd){
   if (a) await fire(a); else { setStatus('Forsto ikke', 'var(--bad)'); beep(220, 0.2); }
 }
 
-// Vekkeord: ordene fra lista, eller ett ord som ligner (maks én skrivefeil)
+// ---------- Vekkeord ----------
+function norm(s){ return s.toLowerCase().replace(/[.,!?]/g, ''); }
 function lev(a, b){
   if (Math.abs(a.length - b.length) > 1) return 2;
   let p = [...Array(b.length + 1).keys()];
@@ -156,9 +255,7 @@ function isWake(w){
   const list = $('wake').value.split(',').map(x => norm(x.trim())).filter(Boolean);
   return list.some(x => w === x || (x.length >= 4 && w.length >= 4 && lev(w, x) <= 1));
 }
-function norm(s){ return s.toLowerCase().replace(/[.,!?]/g, ''); }
 
-// Lytting
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 let rec = null, running = false, armedUntil = 0, handled = '', handledAt = 0;
 function resetWait(){ armedUntil = 0; if (running) setStatus('Venter på vekkeord', 'var(--ok)'); }
@@ -167,9 +264,7 @@ function startRec(){
   if (!SR) { setStatus('Støttes ikke', 'var(--bad)'); log('Talegjenkjenning finnes ikke her. Bruk Safari.'); return; }
   if (rec) { rec.onend = null; try { rec.abort(); } catch(e){} }
   rec = new SR();
-  rec.lang = 'nb-NO';
-  rec.continuous = true;
-  rec.interimResults = true;
+  rec.lang = 'nb-NO'; rec.continuous = true; rec.interimResults = true;
   rec.onresult = e => {
     const res = e.results[e.results.length - 1];
     const text = norm(res[0].transcript);
@@ -198,32 +293,77 @@ function startRec(){
     if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
       running = false; $('start').textContent = 'Start lytting';
       setStatus('Mikrofon nektet', 'var(--bad)');
-      log('Gi Safari tilgang til mikrofon og talegjenkjenning (Innstillinger → Safari → Mikrofon). Åpne appen i Safari, ikke fra hjemskjermen, hvis det vedvarer.');
+      log('Gi Safari tilgang til mikrofon og talegjenkjenning. Åpne appen i Safari hvis det vedvarer.');
     }
   };
   try { rec.start(); } catch(e){ log('Start feilet: ' + e.message); }
 }
 
+// ---------- To klapp / to knips ----------
+let micStream = null, clapTimer = null, clapCtx = null, onsets = [], clapWait = null;
+async function startClap(){
+  try {
+    micStream = await navigator.mediaDevices.getUserMedia({ audio:{ echoCancellation:false, noiseSuppression:false, autoGainControl:false } });
+    clapCtx = new (window.AudioContext || window.webkitAudioContext)();
+    const ana = clapCtx.createAnalyser(); ana.fftSize = 1024;
+    clapCtx.createMediaStreamSource(micStream).connect(ana);
+    const td = new Float32Array(ana.fftSize), fd = new Uint8Array(ana.frequencyBinCount);
+    const hiBin = Math.round(2000 / (clapCtx.sampleRate / ana.fftSize));
+    let avg = 0.01, lastOn = 0;
+    clapTimer = setInterval(() => {
+      ana.getFloatTimeDomainData(td);
+      let s = 0; for (const v of td) s += v * v;
+      const rms = Math.sqrt(s / td.length);
+      ana.getByteFrequencyData(fd);
+      let hi = 0, all = 0;
+      for (let i = 0; i < fd.length; i++) { all += fd[i]; if (i >= hiBin) hi += fd[i]; }
+      const ratio = all ? hi / all : 0, now = Date.now();
+      if (rms > parseFloat($('sens').value) && rms > avg * 4 && ratio > 0.45 && now - lastOn > 90) {
+        lastOn = now; onset(now, rms, ratio);
+      }
+      avg = avg * 0.95 + rms * 0.05;
+    }, 20);
+    log('Klappsensor på');
+  } catch(e){ log('Klappsensor feilet: ' + e.message); }
+}
+function stopClap(){
+  clearInterval(clapTimer); clearTimeout(clapWait); onsets = [];
+  if (micStream) micStream.getTracks().forEach(t => t.stop());
+  if (clapCtx) clapCtx.close().catch(() => {});
+  micStream = clapCtx = null;
+}
+function onset(now, rms, ratio){
+  log('Smell ' + rms.toFixed(2) + ' / ' + ratio.toFixed(2));
+  onsets = onsets.filter(t => now - t < 900);
+  if (onsets.length && now - onsets[onsets.length - 1] < 150) return;
+  onsets.push(now);
+  clearTimeout(clapWait);
+  if (onsets.length === 2) {
+    clapWait = setTimeout(() => { if (onsets.length === 2) { log('To klapp'); fire(lightOn === true ? 'off' : 'on'); } onsets = []; }, 700);
+  } else if (onsets.length > 2) onsets = [];
+}
+
+// ---------- Start / stopp ----------
 let lock = null;
 async function keepAwake(){ try { lock = await navigator.wakeLock.request('screen'); } catch(e){ log('Skjermlås ikke tilgjengelig'); } }
 document.addEventListener('visibilitychange', () => {
   if (running && document.visibilityState === 'visible') { keepAwake(); startRec(); }
 });
-
-$('start').onclick = () => {
+$('start').onclick = async () => {
   if (running) {
     running = false;
     if (rec) { rec.onend = null; try { rec.abort(); } catch(e){} }
+    stopClap();
     if (lock) lock.release();
     $('start').textContent = 'Start lytting'; setStatus('Av'); return;
   }
+  if (!(await needS())) return;
   running = true; handled = '';
   $('start').textContent = 'Stopp';
-  $('set').open = false;
   setStatus('Venter på vekkeord', 'var(--ok)');
   keepAwake(); startRec();
+  if ($('clap').checked) startClap();
 };
-
 $('dimBtn').onclick = () => { $('dim').style.display = 'block'; };
 $('dim').onclick = () => { $('dim').style.display = 'none'; };
 </script>
