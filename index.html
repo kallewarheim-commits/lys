@@ -286,7 +286,9 @@ function startRec(){
       setTimeout(() => { if (armedUntil && Date.now() >= armedUntil) resetWait(); }, 7100);
     }
   };
-  rec.onend = () => { if (running) setTimeout(startRec, 250); };
+  rec.onstart = () => log('Mikrofon: lytter');
+  rec.onaudiostart = () => log('Mikrofon: lyd mottas');
+  rec.onend = () => { log('Mikrofon: stoppet'); if (running) setTimeout(startRec, 250); };
   rec.onerror = e => {
     if (e.error === 'no-speech' || e.error === 'aborted') return;
     log('Feil: ' + e.error);
@@ -357,7 +359,7 @@ $('start').onclick = async () => {
     if (lock) lock.release();
     $('start').textContent = 'Start lytting'; setStatus('Av'); return;
   }
-  if (!(await needS())) return;
+  if (!S) { const p = await verify(); if (p) { setStatus('Opplåst. Trykk Start igjen.', 'var(--ok)'); } return; }
   running = true; handled = '';
   $('start').textContent = 'Stopp';
   setStatus('Venter på vekkeord', 'var(--ok)');
