@@ -54,14 +54,9 @@ input[type=checkbox]{width:22px;height:22px}
 <input type="text" id="urlOn" autocapitalize="none" autocorrect="off">
 <label>Homey webhook-adresse for lys AV</label>
 <input type="text" id="urlOff" autocapitalize="none" autocorrect="off">
-<label>Homey webhook-adresse for klapp (veksle lys)</label>
-<input type="text" id="urlTog" autocapitalize="none" autocorrect="off">
 <label>Gemini API-nøkkel</label>
 <input type="password" id="gem" autocapitalize="none" autocorrect="off">
-<label class="chk"><input type="checkbox" id="clap"> To klapp eller to knips bytter lyset</label>
-<label>Klapp-følsomhet</label>
-<select id="sens"><option value="0.15">Lav</option><option value="0.08" selected>Middels</option><option value="0.04">Høy</option></select>
-<label class="chk"><input type="checkbox" id="beep"> Lydsignal</label>
+<label class="chk"><input type="checkbox" id="short"> Si bare «lys på» eller «lys av» uten vekkeord</label>
 <button id="save">Lagre og lås</button>
 <button id="lockBtn">Lås uten å lagre</button>
 </div>
@@ -76,10 +71,9 @@ const store = {
   set(k,v){ try{ localStorage.setItem('lys_'+k,v) }catch(e){} },
   del(k){ try{ localStorage.removeItem('lys_'+k) }catch(e){} }
 };
-const PLAIN = ['wake','sens'];
+const PLAIN = ['wake'];
 PLAIN.forEach(k => { const v = store.get(k); if (v) $(k).value = v; });
-$('beep').checked = store.get('beep') === '1';
-$('clap').checked = store.get('clap') === '1';
+$('short').checked = store.get('short') === '1';
 
 function log(t){
   const l = (new Date().toLocaleTimeString('nb-NO') + '  ' + t + '\n' + $('log').textContent).split('\n');
@@ -158,21 +152,20 @@ async function needS(){ return S ? true : !!(await verify()); }
 
 function lockSettings(){
   $('set').hidden = true; sessionPin = null;
-  ['urlOn','urlOff','urlTog','gem'].forEach(k => { $(k).value = ''; });
+  ['urlOn','urlOff','gem'].forEach(k => { $(k).value = ''; });
 }
 $('setBtn').onclick = async () => {
   const p = await verify(); if (!p) return;
   sessionPin = p;
-  $('urlOn').value = S.urlOn || ''; $('urlOff').value = S.urlOff || ''; $('urlTog').value = S.urlTog || ''; $('gem').value = S.gem || '';
+  $('urlOn').value = S.urlOn || ''; $('urlOff').value = S.urlOff || ''; $('gem').value = S.gem || '';
   $('set').hidden = false;
 };
 $('save').onclick = async () => {
   if (!sessionPin) return;
-  S = { urlOn: $('urlOn').value.trim(), urlOff: $('urlOff').value.trim(), urlTog: $('urlTog').value.trim(), gem: $('gem').value.trim() };
+  S = { urlOn: $('urlOn').value.trim(), urlOff: $('urlOff').value.trim(), gem: $('gem').value.trim() };
   await seal(sessionPin, S);
   PLAIN.forEach(k => store.set(k, $(k).value.trim()));
-  store.set('beep', $('beep').checked ? '1' : '0');
-  store.set('clap', $('clap').checked ? '1' : '0');
+  store.set('short', $('short').checked ? '1' : '0');
   log('Lagret og låst');
   lockSettings();
 };
@@ -180,22 +173,14 @@ $('lockBtn').onclick = lockSettings;
 
 // ---------- Lyd og lys ----------
 let ac = null, lightOn = null;
-function beep(f, d){
-  if (!$('beep').checked) return;
-  try {
-    ac = ac || new (window.AudioContext || window.webkitAudioContext)();
-    const o = ac.createOscillator(), g = ac.createGain();
-    o.frequency.value = f; g.gain.value = 0.06;
-    o.connect(g); g.connect(ac.destination); o.start(); o.stop(ac.currentTime + (d || 0.08));
-  } catch(e){}
-}
+function beep(){}
 async function fire(action){
   if (!(await needS())) { setStatus('Låst', 'var(--bad)'); return; }
-  const url = (action === 'on' ? S.urlOn : action === 'off' ? S.urlOff : S.urlTog) || '';
+  const url = (action === 'on' ? S.urlOn : S.urlOff) || '';
   if (!url) { log('Mangler webhook-adresse for ' + action); setStatus('Mangler adresse', 'var(--bad)'); return; }
   try {
     await fetch(url, { mode: 'no-cors' });
-    lightOn = action === 'toggle' ? !lightOn : action === 'on';
+    lightOn = action === 'on';
     setStatus(lightOn ? 'Lys PÅ' : 'Lys AV', 'var(--ok)');
     beep(lightOn ? 880 : 520);
     log('Sendt: ' + action);
@@ -206,8 +191,8 @@ $('tOff').onclick = () => fire('off');
 
 function parseLocal(t){
   t = t.toLowerCase();
-  if (/(skru|slå|sla|slo|slukk|slokk|bryt)\s*av(?![a-zæøå])|slukk|slokk/.test(t)) return 'off';
-  if (/(skru|slå|sla|slo)\s*på|tenn|\bten+\b|\bpå\s+lys/.test(t)) return 'on';
+  if (/(skru|slå|sla|slo|slukk|slokk|bryt)\s*av(?![a-zæøå])|slukk|slokk|\blyset?\s*av(?![a-zæøå])/.test(t)) return 'off';
+  if (/(skru|slå|sla|slo)\s*på|tenn|\bten+\b|\bpå\s+lys|\blyset?\s*på/.test(t)) return 'on';
   return null;
 }
 async function parseGemini(t){
@@ -275,6 +260,18 @@ function startRec(){
     let wi = -1;
     words.forEach((w, k) => { if (isWake(w)) wi = k; });
     const armed = Date.now() < armedUntil;
+    if (wi < 0 && !armed && $('short').checked) {
+      const m = text.match(/(?:^|\s)lyset?\s*(på|av)(?![a-zæøå])/);
+      const a = m && parseLocal(m[0]);
+      if (a) {
+        if (!(a === handled && Date.now() - handledAt < 3000)) {
+          handled = a; handledAt = Date.now();
+          log('Kort kommando: ' + m[0].trim());
+          fire(a).then(() => setTimeout(resetWait, 2500));
+        }
+        return;
+      }
+    }
     if (wi < 0 && !armed) return;
     const cmd = wi >= 0 ? words.slice(wi + 1).join(' ') : text;
     if (cmd.length > 1 && (res.isFinal || parseLocal(cmd))) {
@@ -303,50 +300,6 @@ function startRec(){
   try { rec.start(); } catch(e){ log('Start feilet: ' + e.message); }
 }
 
-// ---------- To klapp / to knips ----------
-let micStream = null, clapTimer = null, clapCtx = null, onsets = [], clapWait = null;
-async function startClap(){
-  try {
-    micStream = await navigator.mediaDevices.getUserMedia({ audio:{ echoCancellation:false, noiseSuppression:false, autoGainControl:false } });
-    clapCtx = new (window.AudioContext || window.webkitAudioContext)();
-    const ana = clapCtx.createAnalyser(); ana.fftSize = 1024;
-    clapCtx.createMediaStreamSource(micStream).connect(ana);
-    const td = new Float32Array(ana.fftSize), fd = new Uint8Array(ana.frequencyBinCount);
-    const hiBin = Math.round(2000 / (clapCtx.sampleRate / ana.fftSize));
-    let avg = 0.01, lastOn = 0;
-    clapTimer = setInterval(() => {
-      ana.getFloatTimeDomainData(td);
-      let s = 0; for (const v of td) s += v * v;
-      const rms = Math.sqrt(s / td.length);
-      ana.getByteFrequencyData(fd);
-      let hi = 0, all = 0;
-      for (let i = 0; i < fd.length; i++) { all += fd[i]; if (i >= hiBin) hi += fd[i]; }
-      const ratio = all ? hi / all : 0, now = Date.now();
-      if (rms > parseFloat($('sens').value) && rms > avg * 4 && ratio > 0.45 && now - lastOn > 90) {
-        lastOn = now; onset(now, rms, ratio);
-      }
-      avg = avg * 0.95 + rms * 0.05;
-    }, 20);
-    log('Klappsensor på');
-  } catch(e){ log('Klappsensor feilet: ' + e.message); }
-}
-function stopClap(){
-  clearInterval(clapTimer); clearTimeout(clapWait); onsets = [];
-  if (micStream) micStream.getTracks().forEach(t => t.stop());
-  if (clapCtx) clapCtx.close().catch(() => {});
-  micStream = clapCtx = null;
-}
-function onset(now, rms, ratio){
-  log('Smell ' + rms.toFixed(2) + ' / ' + ratio.toFixed(2));
-  onsets = onsets.filter(t => now - t < 900);
-  if (onsets.length && now - onsets[onsets.length - 1] < 150) return;
-  onsets.push(now);
-  clearTimeout(clapWait);
-  if (onsets.length === 2) {
-    clapWait = setTimeout(() => { if (onsets.length === 2) { log('To klapp'); fire(S && S.urlTog ? 'toggle' : (lightOn === true ? 'off' : 'on')); } onsets = []; }, 700);
-  } else if (onsets.length > 2) onsets = [];
-}
-
 // ---------- Start / stopp ----------
 let lock = null;
 async function keepAwake(){ try { lock = await navigator.wakeLock.request('screen'); } catch(e){ log('Skjermlås ikke tilgjengelig'); } }
@@ -357,7 +310,6 @@ $('start').onclick = async () => {
   if (running) {
     running = false;
     if (rec) { rec.onend = null; try { rec.abort(); } catch(e){} }
-    stopClap();
     if (lock) lock.release();
     $('start').textContent = 'Start lytting'; setStatus('Av'); return;
   }
@@ -366,7 +318,6 @@ $('start').onclick = async () => {
   $('start').textContent = 'Stopp';
   setStatus('Venter på vekkeord', 'var(--ok)');
   keepAwake(); startRec();
-  if ($('clap').checked) startClap();
 };
 $('dimBtn').onclick = () => { $('dim').style.display = 'block'; };
 $('dim').onclick = () => { $('dim').style.display = 'none'; };
