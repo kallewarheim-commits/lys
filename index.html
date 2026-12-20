@@ -56,7 +56,6 @@ input[type=checkbox]{width:22px;height:22px}
 <input type="text" id="urlOff" autocapitalize="none" autocorrect="off">
 <label>Gemini API-nøkkel</label>
 <input type="password" id="gem" autocapitalize="none" autocorrect="off">
-<label class="chk"><input type="checkbox" id="short"> Si bare «lys på» eller «lys av» uten vekkeord</label>
 <button id="save">Lagre og lås</button>
 <button id="lockBtn">Lås uten å lagre</button>
 </div>
@@ -73,7 +72,6 @@ const store = {
 };
 const PLAIN = ['wake'];
 PLAIN.forEach(k => { const v = store.get(k); if (v) $(k).value = v; });
-$('short').checked = store.get('short') === '1';
 
 function log(t){
   const l = (new Date().toLocaleTimeString('nb-NO') + '  ' + t + '\n' + $('log').textContent).split('\n');
@@ -165,7 +163,6 @@ $('save').onclick = async () => {
   S = { urlOn: $('urlOn').value.trim(), urlOff: $('urlOff').value.trim(), gem: $('gem').value.trim() };
   await seal(sessionPin, S);
   PLAIN.forEach(k => store.set(k, $(k).value.trim()));
-  store.set('short', $('short').checked ? '1' : '0');
   log('Lagret og låst');
   lockSettings();
 };
@@ -191,8 +188,8 @@ $('tOff').onclick = () => fire('off');
 
 function parseLocal(t){
   t = t.toLowerCase();
-  if (/(skru|slå|sla|slo|slukk|slokk|bryt)\s*av(?![a-zæøå])|slukk|slokk|\blyset?\s*av(?![a-zæøå])/.test(t)) return 'off';
-  if (/(skru|slå|sla|slo)\s*på|tenn|\bten+\b|\bpå\s+lys|\blyset?\s*på/.test(t)) return 'on';
+  if (/(skru|slå|sla|slo|slukk|slokk|bryt)\s*av(?![a-zæøå])|slukk|slokk/.test(t)) return 'off';
+  if (/(skru|slå|sla|slo)\s*på|tenn|\bten+\b|\bpå\s+lys/.test(t)) return 'on';
   return null;
 }
 async function parseGemini(t){
@@ -243,21 +240,6 @@ function isWake(w){
   return list.some(x => w === x || (x.length >= 4 && w.length >= 4 && lev(w, x) <= 1));
 }
 
-// Kortkommando: «lys på» / «lys av», også når Safari skriver ordene litt feil
-function shortCmd(words){
-  let res = null;
-  words.forEach((w, i) => {
-    let m = w.match(/^lyse?t?(på|po|pa|av|af)$/);
-    if (m) { res = /^(på|po|pa)$/.test(m[1]) ? 'on' : 'off'; return; }
-    if (w.length >= 2 && (w === 'lys' || w === 'lyset' || lev(w, 'lys') <= 1) && words[i + 1]) {
-      const n = words[i + 1];
-      if (/^(på|po|pa)$/.test(n)) res = 'on';
-      else if (/^(av|af|aff)$/.test(n)) res = 'off';
-    }
-  });
-  return res;
-}
-
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 let rec = null, running = false, armedUntil = 0, handled = '', handledAt = 0;
 function resetWait(){ armedUntil = 0; if (running) setStatus('Venter på vekkeord', 'var(--ok)'); }
@@ -275,17 +257,6 @@ function startRec(){
     let wi = -1;
     words.forEach((w, k) => { if (isWake(w)) wi = k; });
     const armed = Date.now() < armedUntil;
-    if (wi < 0 && !armed && $('short').checked) {
-      const a = shortCmd(words);
-      if (a) {
-        if (!(a === handled && Date.now() - handledAt < 3000)) {
-          handled = a; handledAt = Date.now();
-          log('Kort kommando: lys ' + (a === 'on' ? 'på' : 'av'));
-          fire(a).then(() => setTimeout(resetWait, 2500));
-        }
-        return;
-      }
-    }
     if (wi < 0 && !armed) return;
     const cmd = wi >= 0 ? words.slice(wi + 1).join(' ') : text;
     if (cmd.length > 1 && (res.isFinal || parseLocal(cmd))) {
