@@ -38,8 +38,8 @@ input{font:inherit;width:100%;padding:12px;border-radius:10px;border:1px solid v
 
 <details open>
 <summary>Innstillinger</summary>
-<label>Vekkeord (si dette først)</label>
-<input id="wake" value="homey" autocapitalize="none">
+<label>Vekkeord (flere stavemåter, skill med komma)</label>
+<input id="wake" value="niko, nico, nikko, nicko" autocapitalize="none">
 <label>Homey webhook-adresse for lys PÅ</label>
 <input id="urlOn" placeholder="https://webhooks.athom.com/webhook/..." autocapitalize="none">
 <label>Homey webhook-adresse for lys AV</label>
@@ -121,8 +121,11 @@ function startRec(){
     const res = e.results[e.results.length - 1];
     const text = norm(res[0].transcript);
     $('heard').textContent = text;
-    const wake = norm($('wake').value.trim());
-    const i = wake ? text.indexOf(wake) : -1;
+    let wake = '', i = -1;
+    for (const w of $('wake').value.split(',').map(x => norm(x.trim())).filter(Boolean)) {
+      const k = text.indexOf(w);
+      if (k >= 0 && (i < 0 || k < i)) { i = k; wake = w; }
+    }
     if (Date.now() < armedUntil && !res.isFinal) return;
     if (i >= 0 || Date.now() < armedUntil) {
       const cmd = i >= 0 ? text.slice(i + wake.length).trim() : text;
