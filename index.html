@@ -78,9 +78,8 @@ $('tOff').onclick = () => fire('off');
 // Rask lokal tolking først
 function parseLocal(t){
   t = t.toLowerCase();
-  if (!/lys|lampe|lyset/.test(t)) return null;
-  if (/(skru|slå|sla|slukk|slokk|bryt).{0,6}\bav\b|slukk|slokk|\bav\b/.test(t)) return 'off';
-  if (/(skru|slå|sla|tenn).{0,6}\bpå\b|tenn|\bpå\b/.test(t)) return 'on';
+  if (/(skru|slå|sla|slukk|slokk|bryt)\s*av\b|slukk|slokk/.test(t)) return 'off';
+  if (/(skru|slå|sla)\s*på\b|tenn/.test(t)) return 'on';
   return null;
 }
 // Gemini som reserve når det er uklart
@@ -108,7 +107,8 @@ async function handle(cmd){
 
 // Lytting
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-let rec = null, running = false, armedUntil = 0, handled = '';
+let rec = null, running = false, armedUntil = 0, handled = '', handledAt = 0;
+function resetWait(){ armedUntil = 0; if (running) setStatus('Venter på vekkeord', 'var(--ok)'); }
 function norm(s){ return s.toLowerCase().replace(/[.,!?]/g,''); }
 
 function startRec(){
@@ -123,19 +123,19 @@ function startRec(){
     $('heard').textContent = text;
     let wake = '', i = -1;
     for (const w of $('wake').value.split(',').map(x => norm(x.trim())).filter(Boolean)) {
-      const k = text.indexOf(w);
-      if (k >= 0 && (i < 0 || k < i)) { i = k; wake = w; }
+      const k = text.lastIndexOf(w);
+      if (k >= 0 && k > i) { i = k; wake = w; }
     }
-    if (Date.now() < armedUntil && !res.isFinal) return;
     if (i >= 0 || Date.now() < armedUntil) {
       const cmd = i >= 0 ? text.slice(i + wake.length).trim() : text;
       if (cmd.length > 1 && (res.isFinal || parseLocal(cmd))) {
-        if (cmd === handled) return;
-        handled = cmd; armedUntil = 0;
-        handle(cmd);
+        if (cmd === handled && Date.now() - handledAt < 3000) return;
+        handled = cmd; handledAt = Date.now(); armedUntil = 0;
+        handle(cmd).then(() => setTimeout(resetWait, 2500));
       } else if (i >= 0 && Date.now() >= armedUntil) {
         armedUntil = Date.now() + 7000;
         setStatus('Lytter…', 'var(--hot)');
+        setTimeout(() => { if (armedUntil && Date.now() >= armedUntil) resetWait(); }, 7100);
       }
     }
   };
