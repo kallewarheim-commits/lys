@@ -54,6 +54,8 @@ input[type=checkbox]{width:22px;height:22px}
 <input type="text" id="urlOn" autocapitalize="none" autocorrect="off">
 <label>Homey webhook-adresse for lys AV</label>
 <input type="text" id="urlOff" autocapitalize="none" autocorrect="off">
+<label>Homey webhook-adresse for klapp (veksle lys)</label>
+<input type="text" id="urlTog" autocapitalize="none" autocorrect="off">
 <label>Gemini API-nøkkel</label>
 <input type="password" id="gem" autocapitalize="none" autocorrect="off">
 <label class="chk"><input type="checkbox" id="clap"> To klapp eller to knips bytter lyset</label>
@@ -156,17 +158,17 @@ async function needS(){ return S ? true : !!(await verify()); }
 
 function lockSettings(){
   $('set').hidden = true; sessionPin = null;
-  ['urlOn','urlOff','gem'].forEach(k => { $(k).value = ''; });
+  ['urlOn','urlOff','urlTog','gem'].forEach(k => { $(k).value = ''; });
 }
 $('setBtn').onclick = async () => {
   const p = await verify(); if (!p) return;
   sessionPin = p;
-  $('urlOn').value = S.urlOn || ''; $('urlOff').value = S.urlOff || ''; $('gem').value = S.gem || '';
+  $('urlOn').value = S.urlOn || ''; $('urlOff').value = S.urlOff || ''; $('urlTog').value = S.urlTog || ''; $('gem').value = S.gem || '';
   $('set').hidden = false;
 };
 $('save').onclick = async () => {
   if (!sessionPin) return;
-  S = { urlOn: $('urlOn').value.trim(), urlOff: $('urlOff').value.trim(), gem: $('gem').value.trim() };
+  S = { urlOn: $('urlOn').value.trim(), urlOff: $('urlOff').value.trim(), urlTog: $('urlTog').value.trim(), gem: $('gem').value.trim() };
   await seal(sessionPin, S);
   PLAIN.forEach(k => store.set(k, $(k).value.trim()));
   store.set('beep', $('beep').checked ? '1' : '0');
@@ -189,11 +191,11 @@ function beep(f, d){
 }
 async function fire(action){
   if (!(await needS())) { setStatus('Låst', 'var(--bad)'); return; }
-  const url = (action === 'on' ? S.urlOn : S.urlOff) || '';
+  const url = (action === 'on' ? S.urlOn : action === 'off' ? S.urlOff : S.urlTog) || '';
   if (!url) { log('Mangler webhook-adresse for ' + action); setStatus('Mangler adresse', 'var(--bad)'); return; }
   try {
     await fetch(url, { mode: 'no-cors' });
-    lightOn = action === 'on';
+    lightOn = action === 'toggle' ? !lightOn : action === 'on';
     setStatus(lightOn ? 'Lys PÅ' : 'Lys AV', 'var(--ok)');
     beep(lightOn ? 880 : 520);
     log('Sendt: ' + action);
@@ -341,7 +343,7 @@ function onset(now, rms, ratio){
   onsets.push(now);
   clearTimeout(clapWait);
   if (onsets.length === 2) {
-    clapWait = setTimeout(() => { if (onsets.length === 2) { log('To klapp'); fire(lightOn === true ? 'off' : 'on'); } onsets = []; }, 700);
+    clapWait = setTimeout(() => { if (onsets.length === 2) { log('To klapp'); fire(S && S.urlTog ? 'toggle' : (lightOn === true ? 'off' : 'on')); } onsets = []; }, 700);
   } else if (onsets.length > 2) onsets = [];
 }
 
