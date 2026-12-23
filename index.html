@@ -192,11 +192,11 @@ function parseLocal(t){
   if (/(skru|slå|sla|slo)\s*på|tenn|\bten+\b|\bpå\s+lys/.test(t)) return 'on';
   return null;
 }
-async function parseGemini(t){
+async function parseGemini(t, alts){
   const key = S && S.gem;
   if (!key) { log('Ingen Gemini-nøkkel lagret'); return null; }
   const prompt = 'Du styrer ett lys på et soverom med stemmen. Teksten kommer fra dårlig norsk talegjenkjenning og kan være forvrengt (for eksempel betyr "ten" ofte "tenn", og "skru po" betyr "skru på"). ' +
-    'Tekst: "' + t + '". Svar med nøyaktig ett ord: on (lyset skal på), off (lyset skal av) eller none (uklart eller ikke om lys).';
+    'Tekst: "' + t + '".' + (alts && alts.length ? ' Andre mulige tolkninger av det samme: "' + alts.join('", "') + '".' : '') + ' Svar med nøyaktig ett ord: on (lyset skal på), off (lyset skal av) eller none (uklart eller ikke om lys).';
   for (const m of ['gemini-flash-latest', 'gemini-2.5-flash']) {
     try {
       const ctl = new AbortController(), to = setTimeout(() => ctl.abort(), 5000);
@@ -216,10 +216,11 @@ async function parseGemini(t){
   }
   return null;
 }
-async function handle(cmd){
+async function handle(cmd, alts){
   log('Kommando: ' + cmd);
   let a = parseLocal(cmd);
-  if (!a) { setStatus('Tenker…', 'var(--hot)'); a = await parseGemini(cmd); }
+  if (!a && alts) a = alts.map(parseLocal).find(Boolean) || null;
+  if (!a) { setStatus('Tenker…', 'var(--hot)'); a = await parseGemini(cmd, (alts || []).filter(x => x && x !== cmd)); }
   if (a) await fire(a); else { setStatus('Forsto ikke', 'var(--bad)'); beep(220, 0.2); }
 }
 
@@ -235,9 +236,11 @@ function lev(a, b){
   }
   return p[b.length];
 }
+function phon(w){ return w.replace(/ck/g, 'k').replace(/[cq]/g, 'k').replace(/(.)\1+/g, '$1'); }
 function isWake(w){
   const list = $('wake').value.split(',').map(x => norm(x.trim())).filter(Boolean);
-  return list.some(x => w === x || (x.length >= 4 && w.length >= 4 && lev(w, x) <= 1));
+  const pw = phon(w);
+  return list.some(x => { const px = phon(x); return w === x || pw === px || (px.length >= 4 && pw.length >= 3 && lev(pw, px) <= 1); });
 }
 
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -248,26 +251,33 @@ function startRec(){
   if (!SR) { setStatus('Støttes ikke', 'var(--bad)'); log('Talegjenkjenning finnes ikke her. Bruk Safari.'); return; }
   if (rec) { rec.onend = null; try { rec.abort(); } catch(e){} }
   rec = new SR();
-  rec.lang = 'nb-NO'; rec.continuous = true; rec.interimResults = true;
+  rec.lang = 'nb-NO'; rec.continuous = true; rec.interimResults = true; rec.maxAlternatives = 5;
   rec.onresult = e => {
     const res = e.results[e.results.length - 1];
-    const text = norm(res[0].transcript);
-    $('heard').textContent = text;
-    const words = text.split(/\s+/).filter(Boolean);
-    let wi = -1;
-    words.forEach((w, k) => { if (isWake(w)) wi = k; });
+    const alts = [];
+    for (let k = 0; k < res.length; k++) alts.push(norm(res[k].transcript));
+    $('heard').textContent = alts[0];
     const armed = Date.now() < armedUntil;
-    if (wi < 0 && !armed) return;
-    const cmd = wi >= 0 ? words.slice(wi + 1).join(' ') : text;
-    if (cmd.length > 1 && (res.isFinal || parseLocal(cmd))) {
+    let woke = false;
+    const cands = [];
+    for (const t of alts) {
+      const words = t.split(/\s+/).filter(Boolean);
+      let wi = -1;
+      words.forEach((w, k) => { if (isWake(w)) wi = k; });
+      if (wi >= 0) { woke = true; cands.push(words.slice(wi + 1).join(' ')); }
+      else if (armed) cands.push(t);
+    }
+    if (!woke && !armed) return;
+    const good = cands.filter(c => c.length > 1);
+    const cmd = good.find(parseLocal) || good[0] || '';
+    if (cmd && (res.isFinal || parseLocal(cmd))) {
       if (cmd === handled && Date.now() - handledAt < 3000) return;
       handled = cmd; handledAt = Date.now(); armedUntil = 0;
-      handle(cmd).then(() => setTimeout(resetWait, 2500));
-    } else if (wi >= 0 && !armed) {
-      armedUntil = Date.now() + 7000;
+      handle(cmd, good).then(() => setTimeout(resetWait, 2500));
+    } else if (woke && !armed) {
+      armedUntil = Date.now() + 10000;
       setStatus('Lytter…', 'var(--hot)');
-      beep(660, 0.06);
-      setTimeout(() => { if (armedUntil && Date.now() >= armedUntil) resetWait(); }, 7100);
+      setTimeout(() => { if (armedUntil && Date.now() >= armedUntil) resetWait(); }, 10100);
     }
   };
   rec.onstart = () => log('Mikrofon: lytter');
