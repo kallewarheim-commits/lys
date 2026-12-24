@@ -56,6 +56,15 @@ input[type=checkbox]{width:22px;height:22px}
 <input type="text" id="urlOff" autocapitalize="none" autocorrect="off">
 <label>Gemini API-nøkkel</label>
 <input type="password" id="gem" autocapitalize="none" autocorrect="off">
+<label>Niko-hjernen: chat-adresse (https)</label>
+<input type="text" id="nikoChat" placeholder="https://…/v1/chat/completions" autocapitalize="none" autocorrect="off">
+<label>Niko API-nøkkel</label>
+<input type="password" id="nikoKey" autocapitalize="none" autocorrect="off">
+<label>Niko tale-adresse (bruk {text} og {voice})</label>
+<input type="text" id="nikoTts" placeholder="https://…/tts?voice={voice}&text={text}" autocapitalize="none" autocorrect="off">
+<label>Stemme</label>
+<select id="voice"><option value="george">George (engelsk)</option><option value="norsk">Norsk</option><option value="safari">Safari-stemme</option></select>
+<label class="chk"><input type="checkbox" id="speak"> Svar med tale</label>
 <button id="save">Lagre og lås</button>
 <button id="lockBtn">Lås uten å lagre</button>
 </div>
@@ -70,8 +79,9 @@ const store = {
   set(k,v){ try{ localStorage.setItem('lys_'+k,v) }catch(e){} },
   del(k){ try{ localStorage.removeItem('lys_'+k) }catch(e){} }
 };
-const PLAIN = ['wake'];
+const PLAIN = ['wake', 'voice'];
 PLAIN.forEach(k => { const v = store.get(k); if (v) $(k).value = v; });
+$('speak').checked = store.get('speak') !== '0';
 
 function log(t){
   const l = (new Date().toLocaleTimeString('nb-NO') + '  ' + t + '\n' + $('log').textContent).split('\n');
@@ -150,19 +160,20 @@ async function needS(){ return S ? true : !!(await verify()); }
 
 function lockSettings(){
   $('set').hidden = true; sessionPin = null;
-  ['urlOn','urlOff','gem'].forEach(k => { $(k).value = ''; });
+  ['urlOn','urlOff','gem','nikoChat','nikoKey','nikoTts'].forEach(k => { $(k).value = ''; });
 }
 $('setBtn').onclick = async () => {
   const p = await verify(); if (!p) return;
   sessionPin = p;
-  $('urlOn').value = S.urlOn || ''; $('urlOff').value = S.urlOff || ''; $('gem').value = S.gem || '';
+  $('urlOn').value = S.urlOn || ''; $('urlOff').value = S.urlOff || ''; $('gem').value = S.gem || ''; $('nikoChat').value = S.nikoChat || ''; $('nikoKey').value = S.nikoKey || ''; $('nikoTts').value = S.nikoTts || '';
   $('set').hidden = false;
 };
 $('save').onclick = async () => {
   if (!sessionPin) return;
-  S = { urlOn: $('urlOn').value.trim(), urlOff: $('urlOff').value.trim(), gem: $('gem').value.trim() };
+  S = { urlOn: $('urlOn').value.trim(), urlOff: $('urlOff').value.trim(), gem: $('gem').value.trim(), nikoChat: $('nikoChat').value.trim(), nikoKey: $('nikoKey').value.trim(), nikoTts: $('nikoTts').value.trim() };
   await seal(sessionPin, S);
   PLAIN.forEach(k => store.set(k, $(k).value.trim()));
+  store.set('speak', $('speak').checked ? '1' : '0');
   log('Lagret og låst');
   lockSettings();
 };
@@ -216,12 +227,121 @@ async function parseGemini(t, alts){
   }
   return null;
 }
+// ---------- Niko-hjernen, tale og kontroll ----------
+let pending = null, speaking = false, speakDone = null, speakId = 0;
+const player = new Audio();
+const SILENT = 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEARKwAAIhYAQACABAAZGF0YQAAAAA=';
+const T = (no, en) => $('voice').value === 'george' ? en : no;
+
+function stopSpeech(){
+  speakId++;
+  try { speechSynthesis.cancel(); } catch(e){}
+  try { player.onended = null; player.pause(); } catch(e){}
+  speaking = false;
+  if (speakDone) { const d = speakDone; speakDone = null; d(); }
+}
+function say(text){
+  if (!$('speak').checked || !text) return Promise.resolve();
+  stopSpeech();
+  const my = speakId; speaking = true;
+  return new Promise(async res => {
+    speakDone = res;
+    const finish = () => { if (my === speakId) { speaking = false; speakDone = null; } res(); };
+    setTimeout(finish, 25000);
+    const v = $('voice').value, tpl = S && S.nikoTts;
+    if (v !== 'safari' && tpl) {
+      try {
+        const r = await fetch(tpl.replace('{text}', encodeURIComponent(text)).replace('{voice}', encodeURIComponent(v)),
+          { headers: S.nikoKey ? { Authorization: 'Bearer ' + S.nikoKey } : {} });
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        const blob = await r.blob();
+        if (my !== speakId) return;
+        player.src = URL.createObjectURL(blob);
+        player.onended = finish;
+        await player.play();
+        return;
+      } catch (e) { log('Tale-feil: ' + e.message); if (my !== speakId) return; }
+    }
+    try {
+      const u = new SpeechSynthesisUtterance(text);
+      u.lang = v === 'george' ? 'en-GB' : 'nb-NO'; u.onend = finish; u.onerror = finish;
+      speechSynthesis.speak(u);
+    } catch (e) { finish(); }
+  });
+}
+
+// Hver forespørsel til Niko er en ny, frittstående samtale (ingen historikk)
+async function askNiko(text){
+  const url = S && S.nikoChat;
+  if (!url) return null;
+  const sys = 'Du er Niko, en liten privat assistent som kjører lokalt hjemme hos Kalle. Tone: kort, tørrvittig, vennlig. ' +
+    'Du kan bare skru lyset på eller av. Svar KUN med JSON: {"action":"on|off|none|unsure","reply":"..."}. ' +
+    'on = skru på lyset, off = slå av lyset. Spørsmål eller prat: action none og et kort svar (maks to korte setninger). ' +
+    'Ønsker om noe annet med lyset (dimme, farge): action none og si at du bare kan skru av og på. ' +
+    'Forstår du ikke eller gir det ikke mening: action unsure. Si «jeg vet ikke» heller enn å gjette. ' +
+    (T('', 'x') === 'x' ? 'Skriv reply på engelsk.' : 'Skriv reply på norsk.');
+  try {
+    const ctl = new AbortController(), to = setTimeout(() => ctl.abort(), 6000);
+    const r = await fetch(url, {
+      method: 'POST', signal: ctl.signal,
+      headers: Object.assign({'Content-Type':'application/json'}, S.nikoKey ? { Authorization: 'Bearer ' + S.nikoKey } : {}),
+      body: JSON.stringify({ model: 'niko', max_tokens: 80, temperature: 0.2, response_format: { type: 'json_object' },
+        chat_template_kwargs: { enable_thinking: false },
+        messages: [{ role:'system', content: sys }, { role:'user', content: text }] })
+    });
+    clearTimeout(to);
+    if (!r.ok) { log('Niko: HTTP ' + r.status); return null; }
+    const j = await r.json();
+    const c = j.choices?.[0]?.message?.content || '';
+    const m = c.match(/\{[\s\S]*\}/);
+    return m ? JSON.parse(m[0]) : null;
+  } catch (e) { log('Niko utilgjengelig: ' + e.message); return null; }
+}
+
+// Sjekk at svaret gir mening før noe sendes til lyset
+function sane(r, text){
+  if (!r || typeof r.action !== 'string') return false;
+  const a = r.action;
+  if (!['on','off','none','unsure'].includes(a)) return false;
+  if (a === 'on' || a === 'off') {
+    if (!/lys|lamp|mørk|tenn|slukk|slokk|skru|slå|\bsla\b|\bav\b|på|dim/.test(text)) return false;
+    if (a === 'on' && /slukk|slokk|(skru|slå|sla)\s*av/.test(text)) return false;
+    if (a === 'off' && /tenn|(skru|slå|sla)\s*på/.test(text)) return false;
+  }
+  if (a === 'none' && (typeof r.reply !== 'string' || !r.reply.trim() || r.reply.length > 300)) return false;
+  return true;
+}
+function ask(act){
+  pending = act;
+  const q = act === 'on' ? T('Mente du å skru på lyset?', 'Did you mean to turn the light on?') : T('Mente du å slå av lyset?', 'Did you mean to turn the light off?');
+  setStatus(q, 'var(--hot)');
+  say(q).then(() => {
+    armedUntil = Date.now() + 8000;
+    setTimeout(() => { if (pending && Date.now() >= armedUntil) { pending = null; resetWait(); } }, 8100);
+  });
+}
 async function handle(cmd, alts){
   log('Kommando: ' + cmd);
-  let a = parseLocal(cmd);
-  if (!a && alts) a = alts.map(parseLocal).find(Boolean) || null;
-  if (!a) { setStatus('Tenker…', 'var(--hot)'); a = await parseGemini(cmd, (alts || []).filter(x => x && x !== cmd)); }
-  if (a) await fire(a); else { setStatus('Forsto ikke', 'var(--bad)'); beep(220, 0.2); }
+  if (pending) {
+    const yes = /\b(ja|jepp|jada|ok|gjør det)\b/.test(cmd), no = /\b(nei|avbryt|glem det)\b/.test(cmd);
+    const p = pending; pending = null;
+    if (yes && !no) { await fire(p); return; }
+    if (no) { setStatus('Avbrutt', 'var(--mut)'); say(T('Greit, jeg lar det være.', 'Fine, I will leave it.')); return; }
+  }
+  const a = parseLocal(cmd) || (alts || []).map(parseLocal).find(Boolean) || null;
+  if (a) { await fire(a); return; }
+  setStatus('Tenker…', 'var(--hot)');
+  const r = await askNiko(cmd);
+  if (r) {
+    if ((r.action === 'on' || r.action === 'off') && sane(r, cmd)) { await fire(r.action); if (r.reply && r.reply.length < 120) say(r.reply); return; }
+    if (r.action === 'none' && sane(r, cmd)) { setStatus('Niko svarer', 'var(--ok)'); log('Niko: ' + r.reply); say(r.reply); return; }
+    if (r.action === 'on' || r.action === 'off') { ask(r.action); return; }
+  } else {
+    const g = await parseGemini(cmd, (alts || []).filter(x => x && x !== cmd));
+    if (g) { await fire(g); return; }
+  }
+  setStatus('Forsto ikke', 'var(--bad)');
+  say(T('Beklager, det henger jeg ikke helt med på. Kan du si det på en annen måte?', 'Sorry, I did not quite get that. Could you say it another way?'));
 }
 
 // ---------- Vekkeord ----------
@@ -237,15 +357,27 @@ function lev(a, b){
   return p[b.length];
 }
 function phon(w){ return w.replace(/ck/g, 'k').replace(/[cq]/g, 'k').replace(/(.)\1+/g, '$1'); }
+const wakeList = () => $('wake').value.split(',').map(x => norm(x.trim())).filter(Boolean);
+function findWake(words){
+  const list = wakeList();
+  let out = null;
+  words.forEach((w, i) => {
+    if (isWake(w)) { out = { rest: words.slice(i + 1) }; return; }
+    const x = list.find(x => x.length >= 4 && w.length > x.length && w.startsWith(x));
+    if (x) { out = { rest: [w.slice(x.length)].concat(words.slice(i + 1)) }; return; }
+    if (words[i + 1] && isWake(w + words[i + 1])) out = { rest: words.slice(i + 2) };
+  });
+  return out;
+}
 function isWake(w){
-  const list = $('wake').value.split(',').map(x => norm(x.trim())).filter(Boolean);
+  const list = wakeList();
   const pw = phon(w);
   return list.some(x => { const px = phon(x); return w === x || pw === px || (px.length >= 4 && pw.length >= 3 && lev(pw, px) <= 1); });
 }
 
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 let rec = null, running = false, armedUntil = 0, handled = '', handledAt = 0;
-function resetWait(){ armedUntil = 0; if (running) setStatus('Venter på vekkeord', 'var(--ok)'); }
+function resetWait(){ if (pending) return; armedUntil = 0; if (running) setStatus('Venter på vekkeord', 'var(--ok)'); }
 
 function startRec(){
   if (!SR) { setStatus('Støttes ikke', 'var(--bad)'); log('Talegjenkjenning finnes ikke her. Bruk Safari.'); return; }
@@ -262,11 +394,12 @@ function startRec(){
     const cands = [];
     for (const t of alts) {
       const words = t.split(/\s+/).filter(Boolean);
-      let wi = -1;
-      words.forEach((w, k) => { if (isWake(w)) wi = k; });
-      if (wi >= 0) { woke = true; cands.push(words.slice(wi + 1).join(' ')); }
+      const fw = findWake(words);
+      if (fw) { woke = true; cands.push(fw.rest.join(' ')); }
       else if (armed) cands.push(t);
     }
+    if (woke && speaking) stopSpeech();
+    if (speaking && !woke) return;
     if (!woke && !armed) return;
     const good = cands.filter(c => c.length > 1);
     const cmd = good.find(parseLocal) || good[0] || '';
@@ -305,11 +438,13 @@ $('start').onclick = async () => {
   if (running) {
     running = false;
     if (rec) { rec.onend = null; try { rec.abort(); } catch(e){} }
+    stopSpeech(); pending = null;
     if (lock) lock.release();
     $('start').textContent = 'Start lytting'; setStatus('Av'); return;
   }
   if (!S) { const p = await verify(); if (p) { setStatus('Opplåst. Trykk Start igjen.', 'var(--ok)'); } return; }
   running = true; handled = '';
+  try { player.src = SILENT; player.play().catch(() => {}); } catch(e){}
   $('start').textContent = 'Stopp';
   setStatus('Venter på vekkeord', 'var(--ok)');
   keepAwake(); startRec();
