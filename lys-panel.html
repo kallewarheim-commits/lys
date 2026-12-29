@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="no">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Lys">
+<meta name="theme-color" content="#171717">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<title>Lys</title>
+<meta name="claude:search" content="A dark, minimal control panel with three round light buttons and editable names. A lit button grows and glows white. A gear opens settings for names and webhook addresses.">
+<style>
+html,body{margin:0;height:100%;background:#171717;color-scheme:dark;overflow:hidden}
+body{font-family:-apple-system,Inter,sans-serif;color:#a8a8a8;-webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent}
+main{height:100%;display:flex;align-items:center;justify-content:center}
+.lamp{width:min(32vw,230px);background:none;border:0;padding:0;color:inherit;font:inherit;cursor:pointer;touch-action:manipulation;text-align:center}
+svg{fill:none;stroke:currentColor;stroke-linecap:round;stroke-linejoin:round}
+.lamp svg{display:block;width:100%;overflow:visible;color:#9d9d9d}
+.icon{transform-origin:100px 100px;transition:transform .35s cubic-bezier(.3,1.6,.4,1),filter .35s,color .35s}
+.on .icon{transform:scale(1.25);color:#f4f4f4;filter:drop-shadow(0 0 9px #fff8)}
+.down .icon{transform:scale(.9);transition-duration:.14s}
+.on.down .icon{transform:scale(1.1)}
+.ring{stroke-width:3.2;transition:stroke-width .3s}.on .ring{stroke-width:7}
+.lit{opacity:0}.on .lit{opacity:1}.on .unlit{opacity:0}
+.lit,.unlit{transition:opacity .25s}
+.name{display:block;margin-top:6px;font-size:clamp(13px,3.6vw,21px);overflow:hidden;white-space:nowrap;text-overflow:ellipsis;transition:color .3s}
+.on .name{color:#fff}
+#gear{position:fixed;top:calc(12px + env(safe-area-inset-top));right:12px;width:44px;height:44px;padding:10px;background:none;border:0;color:#8a8a8a;cursor:pointer}
+#msg{display:none;position:fixed;left:20px;right:20px;bottom:calc(30px + env(safe-area-inset-bottom));text-align:center;font-size:14px}
+#set{position:fixed;inset:0;background:#171717;overflow-y:auto;padding:calc(20px + env(safe-area-inset-top)) 24px calc(30px + env(safe-area-inset-bottom))}
+#set>div{max-width:420px;margin:auto}
+h1{font-weight:400;font-size:22px;color:#f4f4f4}
+fieldset{border:0;border-top:1px solid #333;margin:0;padding:16px 0}
+input{box-sizing:border-box;width:100%;background:none;border:1px solid #3a3a3a;border-radius:12px;padding:12px;margin-top:8px;color:#f4f4f4;font-size:16px;-webkit-user-select:text;user-select:text}
+input:focus{outline:none;border-color:#f4f4f4}
+#done{width:100%;padding:14px;border-radius:30px;border:2px solid #f4f4f4;background:none;color:#f4f4f4;font-size:16px}
+[hidden]{display:none}
+@media (orientation:portrait){main{flex-direction:column;gap:2vh}.lamp{width:min(48vw,23vh)}.name{margin-top:0;font-size:17px}}
+@media (prefers-reduced-motion:reduce){.icon{transition:none}}
+</style>
+</head>
+<body>
+<button id="gear" aria-label="Innstillinger"><svg viewBox="0 0 24 24" stroke-width="1.6"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-1.8-.3 1.6 1.6 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.6 1.6 0 0 0-1-1.5 1.6 1.6 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.6 1.6 0 0 0 .3-1.8 1.6 1.6 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.6 1.6 0 0 0 1.5-1 1.6 1.6 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.6 1.6 0 0 0 1.8.3 1.6 1.6 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.6 1.6 0 0 0 1 1.5 1.6 1.6 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.6 1.6 0 0 0-.3 1.8 1.6 1.6 0 0 0 1.5 1h.1a2 2 0 1 1 0 4h-.1a1.6 1.6 0 0 0-1.5 1z"/></svg></button>
+<main></main>
+<div id="msg" role="status"></div>
+<section id="set" hidden><div><h1>Innstillinger</h1><div id="fields"></div><button id="done">Ferdig</button></div></section>
+<script>
+const SOUND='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';
+const $=s=>document.querySelector(s);
+let L=['Soveværelse','Stue','Kjøkken'].map(n=>({n,a:'',b:'',on:false}));
+try{const s=JSON.parse(localStorage.getItem('lys3'));if(s&&s.length===3)L=s}catch(e){}
+const save=()=>{try{localStorage.setItem('lys3',JSON.stringify(L))}catch(e){}};
+
+const bulb='M89 108C89 101 79 97 79 85a21 21 0 0 1 42 0c0 12-10 16-10 23v7H89z';
+const art=`<svg viewBox="0 0 200 200" aria-hidden="true"><g class="icon"><circle class="ring" cx="100" cy="100" r="71"/>
+<g class="unlit" stroke-width="3.6"><path d="${bulb}M92 123h16"/></g>
+<g class="lit" stroke-width="4.5"><path fill="currentColor" stroke-width="2" d="${bulb}"/><path d="M92 123h16M100 48v10M74 58l7 8M126 58l-7 8M62 84h10M128 84h10"/></g></g></svg>`;
+const btns=L.map((l,i)=>{
+ const b=document.createElement('button');b.className='lamp';b.innerHTML=art+'<span class="name"></span>';
+ $('main').appendChild(b);
+ b.addEventListener('pointerdown',()=>b.classList.add('down'));
+ ['pointerup','pointerleave','pointercancel'].forEach(e=>b.addEventListener(e,()=>b.classList.remove('down')));
+ b.addEventListener('click',()=>toggle(i));
+ return b;
+});
+function render(){L.forEach((l,i)=>{
+ btns[i].classList.toggle('on',l.on);btns[i].setAttribute('aria-pressed',l.on);
+ btns[i].querySelector('.name').textContent=l.n;
+})}
+
+// Lydfilen din ligger inne i siden
+let ac,buf,loading;
+const bytes=()=>Uint8Array.from(atob(SOUND),c=>c.charCodeAt(0)).buffer;
+const C=window.AudioContext||window.webkitAudioContext;
+if(C){ac=new C();loading=new Promise((ok,no)=>ac.decodeAudioData(bytes(),ok,no)).then(b=>buf=b).catch(()=>{})}
+function play(){
+ if(!ac)return;
+ if(navigator.audioSession)navigator.audioSession.type='playback';
+ if(ac.state!=='running')ac.resume();
+ const go=()=>{if(!buf)return;const s=ac.createBufferSource();s.buffer=buf;s.connect(ac.destination);s.start()};
+ buf?go():loading.then(go);
+}
+
+async function toggle(i){
+ const l=L[i];play();l.on=!l.on;render();save();$('#msg').textContent='';
+ let url=(l.on?l.a:(l.b||l.a)).replace(/\s/g,'');
+ if(!url){$('#msg').textContent='Ingen adresse for '+l.n+'.';return}
+ if(!/^https?:\/\//i.test(url))url='https://'+url;
+ url=url.replace(/^https?:\/\/([a-z0-9]+)\.webhooks\.homey\.app\//i,'https://webhook.homey.app/$1/');
+ if(/DIN-HOMEY-ID|KODEN|webhook\.homey\.app\/[^/]*$/i.test(url)){$('#msg').textContent='Adressen til '+l.n+' mangler Homey-ID eller event-navn.';return}
+ $('#msg').textContent=l.n+': sender «'+url.split('?')[0].split('/').pop()+'»';
+ try{await fetch(url,{mode:'no-cors',cache:'no-store'})}
+ catch(e){l.on=!l.on;render();save();$('#msg').textContent='Fikk ikke sendt til '+l.n+'.'}
+}
+
+function field(box,i,key,label){
+ const x=document.createElement('input');x.value=L[i][key];x.placeholder=label;x.setAttribute('aria-label',label+' lys '+(i+1));
+ if(key!=='n'){x.type='url';x.autocapitalize='off';x.autocomplete='off';x.spellcheck=false}
+ x.addEventListener('input',()=>{L[i][key]=x.value.trim();save();render()});
+ box.appendChild(x);
+}
+$('#gear').onclick=()=>{
+ $('#fields').textContent='';
+ L.forEach((l,i)=>{const f=document.createElement('fieldset');field(f,i,'n','Navn');field(f,i,'a','Adresse for på');field(f,i,'b','Adresse for av');$('#fields').appendChild(f)});
+ $('#set').hidden=false;
+};
+$('#done').onclick=()=>{$('#set').hidden=true};
+render();
+</script>
+</body>
+</html>
