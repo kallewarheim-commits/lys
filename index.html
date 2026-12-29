@@ -84,8 +84,12 @@ function play(){
 
 async function toggle(i){
  const l=L[i];play();l.on=!l.on;render();save();$('#msg').textContent='';
- const url=l.on?l.a:(l.b||l.a);
- if(!url)return;
+ let url=(l.on?l.a:(l.b||l.a)).replace(/\s/g,'');
+ if(!url){$('#msg').textContent='Ingen adresse for '+l.n+'.';return}
+ if(!/^https?:\/\//i.test(url))url='https://'+url;
+ url=url.replace(/^https?:\/\/([a-z0-9]+)\.webhooks\.homey\.app\//i,'https://webhook.homey.app/$1/');
+ if(/DIN-HOMEY-ID|KODEN|webhook\.homey\.app\/[^/]*$/i.test(url)){$('#msg').textContent='Adressen til '+l.n+' mangler Homey-ID eller event-navn.';return}
+ $('#msg').textContent=l.n+': sender «'+url.split('?')[0].split('/').pop()+'»';
  try{await fetch(url,{mode:'no-cors',cache:'no-store'})}
  catch(e){l.on=!l.on;render();save();$('#msg').textContent='Fikk ikke sendt til '+l.n+'.'}
 }
